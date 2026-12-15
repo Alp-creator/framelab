@@ -19,4 +19,17 @@ final class NativeEngine {
     static native double srRun(long handle);
     static native void destroySr(long handle);
     static native String srTest(int width,int height,String cacheDir);
+    // Film mode (native/film.h): a video file up to 1920x1088 -> 2x MP4 (HEVC), audio copied, subtitles as SubRip.
+    // filmTranscode blocks and owns both file descriptors; filmCancel (any thread) stops it with a playable file.
+    interface FilmListener{
+        void progress(long frames,double positionSeconds,double lengthSeconds,double fps,double npuMs);
+        /** A file descriptor for a SubRip file of this subtitle track, or -1 to leave the track out. */
+        int openSubtitle(String language,int number);
+    }
+    static native long filmCreate();
+    static native void filmCancel(long job);
+    static native void filmDestroy(long job);
+    /** One line per network: name, tab, description. The first one is the film default. */
+    static native String filmModels();
+    static native String filmTranscode(long job,int inFd,int outFd,double startSeconds,double seconds,String model,boolean plain,int bitrate,String cacheDir,FilmListener listener);
 }

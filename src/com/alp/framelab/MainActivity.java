@@ -12,11 +12,14 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
+    CinemaHome home;
     TextView status; Button start,test,srTest; boolean tested=false;volatile boolean busy=false;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(32,48,32,48);root.setBackgroundColor(Color.rgb(15,23,35));scroll.addView(root);setContentView(scroll);
-        label(root,"FrameLab",32,Color.WHITE);label(root,"NPU frame generation and AI super resolution • Experimental 0.4",17,0xff66ddc5);
+        home=new CinemaHome(this);
+        LinearLayout root=home.classic;
+        if(getIntent().getBooleanExtra("cinemaTest",false)&&state==null)CinemaHome.sample(this);
+        if(getIntent().getBooleanExtra("selftest",false)||getIntent().getBooleanExtra("srtest",false))root.setVisibility(View.VISIBLE);
         label(root,"NPU: finds the motion between two real frames and inserts a generated frame in between. Fast motion can cause visual artifacts, and about half a frame of extra display latency is added.\n\nSR: captures the game at half resolution and lets a small trained neural network on the NPU restore the full-resolution detail (x2, up to 4K output). Works best when the game itself renders at a lower resolution. Not every game is supported.",17,0xffd4dce8);
         status=label(root,"Choose a mode. You can also switch it in-game with the MODE button (long press in SR: split-screen comparison). HIDE, left of MODE, hides the status line.",16,0xffffd27d);
         Spinner modes=new Spinner(this);modes.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"NPU · frame generation","SR · AI super resolution x2 (NPU)","OFF · capture passthrough only"}));
@@ -33,6 +36,17 @@ public class MainActivity extends Activity {
         label(root,"Runs entirely on the device. No internet permission, no recording, no audio capture. Frame generation: the NPU estimates motion (analytic block matching, not a trained model), the GPU draws the generated frame. Super resolution: a trained 5k-parameter network runs on the NPU; colour is upscaled on the GPU. Timing measurements are written to a local CSV file; no picture is stored.",14,0xffaebdce);
         if(getIntent().getBooleanExtra("selftest",false))runTest();
         if(getIntent().getBooleanExtra("srtest",false))runSrTest();
+        if(getIntent().getBooleanExtra("film",false))startActivity(new Intent(this,FilmActivity.class));
+        // Test hook for debuggable builds: adb shell am start -n com.alp.framelab/.MainActivity --es filmInputPath <file
+        // in the app's own folder> --es filmOutputDir <folder> [--es filmStart S --es filmSeconds N --es filmModel M]
+        String testInput=getIntent().getStringExtra("filmInputPath");
+        if(testInput!=null&&(getApplicationInfo().flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0){
+            Intent s=new Intent(this,FilmService.class).putExtra("inputPath",testInput).putExtra("outputDir",getIntent().getStringExtra("filmOutputDir"))
+                .putExtra("name",new java.io.File(testInput).getName()).putExtra("model",getIntent().getStringExtra("filmModel"))
+                .putExtra("start",Double.parseDouble(String.valueOf(getIntent().getStringExtra("filmStart")).replace("null","0")))
+                .putExtra("seconds",Double.parseDouble(String.valueOf(getIntent().getStringExtra("filmSeconds")).replace("null","0")));
+            startForegroundService(s);startActivity(new Intent(this,FilmActivity.class));
+        }
     }
     /** Builds the super-resolution graph for this screen (half size in, full size out) and times it, plus 4K. */
     void runSrTest(){
@@ -67,5 +81,6 @@ public class MainActivity extends Activity {
             .setMessage("In the next Android dialog choose ‘Share one app’ and then the game. Sharing the entire screen can cause a picture loop or a black screen. Nothing is recorded.")
             .setPositiveButton("Choose the game",(d,w)->startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),42)).setNegativeButton("Cancel",null).show();
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==42&&result==RESULT_OK&&data!=null){Intent i=new Intent(this,CaptureService.class).putExtra("result",result).putExtra("token",data);startForegroundService(i);moveTaskToBack(true);}}
+    @Override protected void onResume(){super.onResume();if(home!=null)home.refresh();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==CinemaHome.PICK&&result==RESULT_OK&&data!=null&&data.getData()!=null)home.selected(data.getData());if(request==42&&result==RESULT_OK&&data!=null){Intent i=new Intent(this,CaptureService.class).putExtra("result",result).putExtra("token",data);startForegroundService(i);moveTaskToBack(true);}}
 }
