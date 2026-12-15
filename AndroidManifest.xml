@@ -1,14 +1,26 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.alp.framelab" android:versionCode="4" android:versionName="0.4-experimental">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.alp.framelab" android:versionCode="6" android:versionName="0.6-experimental">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:label="FrameLab Experimental" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:debuggable="true" android:extractNativeLibs="true" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".DemoActivity" android:exported="false" android:screenOrientation="landscape"/>
+        <activity android:name=".CinemaActivity" android:exported="true" android:label="FrameLab 4K" android:screenOrientation="sensorLandscape" android:configChanges="screenSize|smallestScreenSize|orientation|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="video/*"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".FilmActivity" android:exported="false"/>
         <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+        <service android:name=".FilmService" android:exported="false" android:foregroundServiceType="mediaProcessing|dataSync"/>
         <service android:name=".OverlayService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility"/>

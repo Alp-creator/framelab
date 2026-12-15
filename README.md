@@ -1,12 +1,21 @@
 # FrameLab
 
-**Experimental NPU-assisted frame generation and AI super resolution for Android games.**
+**On-device video super resolution and experimental frame generation for Android games.**
 
 FrameLab captures one game's screen, uses the device's neural accelerator (NPU) to estimate the motion between two real frames, and draws a generated in-between frame on the GPU. A game running at 30 fps can be shown at up to 60 fps, at the full resolution of the screen.
 
 Its second mode, **SR**, is a x2 AI super resolution: the game is captured at half resolution per axis and a small trained neural network on the NPU restores the full-resolution detail (for example 1472×920 → 2944×1840, or 1920×1080 → 3840×2160 on a 4K screen). See [AI super resolution](#ai-super-resolution-sr-mode).
 
 This is a prototype, not a finished product. It has been developed and tested on a single device: **Lenovo Tab TB373FU (MediaTek MT8792 / mt6897, Android 16)**. Reports and contributions from other devices are very welcome.
+
+## What’s new in 0.6
+
+Open **Film seç** to play a local MP4 or MKV through Android’s media decoder. In **Otomatik**, the tablet’s neural accelerator predicts fine luminance detail and the GPU composites it into a 3840 × 2160 buffer for compatible 1080p SDR video. The image is fitted to the tablet’s 2944 × 1840 panel with its aspect ratio intact. Playback requires no internet access and creates no export file.
+
+Use **Karşılaştır** to see the original on the left and enhancement on the right. If the device gets hot or processing falls behind, the player can switch to the lighter GPU filter. HDR and higher-resolution videos use direct playback. Video, audio and subtitle support depend on Android’s available decoders.
+
+A short test on the Lenovo Idea Tab Pro (TB373FU) used the bundled 1080p H.264 clip at 24 fps. A 37-frame measurement window showed 23.98 fps at 3840 × 2160, with an average of 7.66 ms on the neural accelerator and 12.92 ms for the rendering step. **12 sn test** opens the clip. Sustained performance for a full film will vary with format, frame rate and device temperature.
+
 
 ## How it works
 
@@ -99,6 +108,47 @@ Measured on the TB373FU (Android 16). The NPU itself (`mtk-mdla_shim`; `mtk-neur
 
 `tools/sr_compare.py` makes side-by-side crops and PSNR from a native-resolution frame, either from the device output of `tests/sr_test.cpp` or from a simulation of the int8 graph on the PC.
 
+`tests/film_test.cpp` runs film mode from adb, without the app:
+
+```powershell
+& "$ndk/aarch64-linux-android34-clang++.cmd" -std=c++17 -O3 -static-libstdc++ tests/film_test.cpp -lneuralnetworks -landroid -lmediandk -o film-test
+adb push film-test /data/local/tmp/
+adb shell "chmod 755 /data/local/tmp/film-test && cd /data/local/tmp && ./film-test run film.mp4 film-4k.mp4 --start 300 --seconds 20"
+```
+
+Other modes: `probe` (tracks, frame counts, timestamps), `selftest` (compose step), `npu` (NPU time of network sizes), `enc` (4K encoder speed), `pipe` (whole pipeline on a test picture, with thermal status), `degrade` and `frames` (training data, below), `make10` (a 10-bit test clip), `aacdelay` (the AAC encoder's delay).
+
+## Film mode: video files to 4K
+
+**Film 4K** converts a video file of up to 1920×1088 into an MP4 at twice the width and height (1920×1080 → 3840×2160, HEVC), with a network on the NPU restoring the detail of every frame. Audio tracks are copied, subtitles become SubRip files. Everything runs on the tablet, with the screen on or off.
+
+```
+video file ─► extractor ─► hardware decoder ─┬─ luma ─► NPU: trained CNN, int8 ─► 4 detail bytes per pixel ─┐
+                                             └─ chroma ────────────────────────────────────────────────────┤
+                                                                                                            ▼
+   MP4 ◄── HEVC hardware encoder ◄── CPU (NEON, 4 threads): exact bilinear x2 + detail, chroma x2,
+    ▲                                 written straight into the encoder's input buffer
+    └── audio tracks: copied (AAC) or re-encoded to AAC          subtitles ──► .srt files next to the MP4
+```
+
+- **Three threads** (`native/film.h`). The reader feeds the decoder and writes audio and subtitles; the NPU thread copies each decoded frame into one of two NPU buffers and runs the network; the encoding thread composes the 4K frame into the encoder's own input buffer. The NPU works on one frame while the previous one is composed, so the speed is that of the slowest stage, the NPU.
+- **Exact compose.** The luma base is the half-pixel bilinear x2 the network was trained against, as integer weights 9, 3, 3, 1 / 16, plus the detail. Chroma is resampled x2 for MPEG-2 (left) chroma siting with exact weights (1/8, 7/8 and 5/8, 3/8 across, 1/4 and 3/4 down); centre-sited resampling would shift colour edges by a quarter pixel. `film-test selftest` checks both bit for bit against a double-precision reference.
+- **Frames and colour.** Every source frame is kept with its timestamp. Colour tags (BT.709, limited range, SDR when the file says nothing), the 1088 → 1080 crop and the pixel aspect ratio are carried over. 10-bit video is rounded to 8 bits; HDR (PQ, HLG) is refused.
+- **Audio.** Tracks the MP4 muxer accepts (AAC) are copied unchanged. Others (AC-3, E-AC-3, ...) are decoded on the device and encoded as AAC-LC, up to 5.1, with the timestamps moved by the AAC encoder's 2048-sample delay (measured with `film-test aacdelay`). There is no DTS or TrueHD decoder on this device; such tracks are left out.
+- **Subtitles.** Android's MP4 muxer takes no text tracks, so 3GPP timed text (MP4) and SubRip (Matroska) tracks become `.srt` files named after the video (`film-4k.tur.srt`, `film-4k.eng.srt`), which players and TVs load by name.
+- **Robustness.** A failed NPU pass leaves that frame bilinear and rebuilds the graph. Stopping (the notification's Stop, or a closed adb connection for `film-test`) ends the MP4 properly, so the part done so far stays playable. Tracks starting before zero (AAC priming in an MP4 edit list) move the whole file later by that much, keeping audio and video exactly in step.
+
+Measured on the TB373FU:
+
+| | |
+|---|---|
+| 4K HEVC hardware encoder on its own | ~108 fps (the vendor's measured range says 13–29) |
+| Whole pipeline, game network sr16 | 100–110 fps cool, ~90 fps hot: a 2-hour 24 fps film in about 25 minutes |
+| Whole pipeline, 32×8 network | 36.5–37 fps sustained over 10 minutes: a 2-hour film in about 1.3 hours |
+| NPU time, 1920×1080 input, int8 | 16 ch × 4: 6.2 ms · 32 × 6: 18.0 ms · 32 × 8: 24.2 ms · 48 × 6: 34.4 ms · 64 × 5: 44.6 ms (24-channel layers are slow for their size) |
+| Temperatures | CPU/NPU briefly 90–93 °C, then held at 74–76 °C; surface 47.5 °C; the NPU about 10% slower when hot |
+| Output size | 20 Mbit/s at 24 fps: about 9 GB per hour |
+
 ## Measured results (TB373FU)
 
 | Scenario | Source | Shown | Notes |
@@ -127,7 +177,7 @@ The build uses the Android SDK/NDK that ships with Unity plus a JDK; there is no
 .\build.ps1 -AndroidRoot 'C:/path/to/AndroidPlayer' -JavaRoot 'C:/path/to/jdk'
 ```
 
-The first build creates a local development signing key in `build/`; it is not part of the repository. Output: `build/FrameLab-0.4.apk`.
+The first build creates a local development signing key in `build/`; it is not part of the repository. Output: `build/FrameLab-0.6.apk`.
 
 Requirements: Android 14 (API 34) or newer, arm64, and an NNAPI accelerator that supports `SUB`, `MUL` and `FULLY_CONNECTED` on float tensors (frame generation) or `CONV_2D` (super resolution).
 
@@ -169,6 +219,12 @@ FrameLab • SR ×2 AI • 1472x920 → 2944x1840 • captured 30/s • shown 30
 
 Tap **MODE** to switch NPU → SR → OFF; in SR, long-press it for the split-screen comparison. **HIDE**, left of MODE, hides the status line for a calmer picture; **SHOW** brings it back. The choice is remembered, and error messages still appear while it is hidden. Stop with **STOP** in the top right corner or from the notification.
 
+**Film 4K · Yeni dosya oluştur** converts a video file:
+
+1. **Choose a video** (up to 1920×1088; MP4, MKV and the other containers Android reads) and **choose the output folder**. The screen shows the tracks, the expected time and size, and the free space.
+2. Pick the network: the film network (best quality), the faster game network, or plain bilinear for an A/B comparison.
+3. **Make a 20-second sample** first, then **Convert the whole video**. The conversion runs in the background with a progress notification; **Stop** keeps a playable file of the part done so far.
+
 Everything runs on the device. The app has no internet permission and records nothing.
 
 ## Known limitations
@@ -179,6 +235,7 @@ Everything runs on the device. The app has no internet permission and records no
 - With the overload guard off, a GPU-bound game can run slower while FrameLab is active.
 - Visual artifacts around fast-moving objects and on fast camera turns.
 - SR restores luma detail only; colour edges are bilinear. It cannot recover detail a half-size capture of a native-resolution game has lost, and it adds one NPU pass of display latency.
+- Film mode: no HDR; 10-bit video comes out as 8-bit; DTS and TrueHD audio are left out; subtitles only as `.srt` files (no PGS/VobSub images); a good 4K TV's own upscaler is the real competitor, so make a sample first.
 
 ## License
 
