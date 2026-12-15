@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "flow.h"
 #include "sr.h"
+#include "film.h"
 #include <jni.h>
 #include <memory>
 static void fail(JNIEnv* env,const std::exception& e){env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),e.what());}
@@ -73,4 +74,38 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_alp_framelab_NativeEngine_srTest(J
         s<<"\ncandidates:\n"<<log;
         return env->NewStringUTF(s.str().c_str());
     }catch(const std::exception& e){fail(env,e);return nullptr;}
+}
+
+// Film mode: a video file -> 2x MP4 (native/film.h). The job handle carries the stop flag; the call blocks
+// on the calling thread, which also receives the progress and subtitle-file callbacks. Both file
+// descriptors (and the subtitle ones the listener returns) belong to the native side and are closed here.
+struct FilmJob{std::atomic<bool> cancel{false};};
+extern "C" JNIEXPORT jlong JNICALL Java_com_alp_framelab_NativeEngine_filmCreate(JNIEnv*,jclass){return reinterpret_cast<jlong>(new FilmJob());}
+extern "C" JNIEXPORT void JNICALL Java_com_alp_framelab_NativeEngine_filmCancel(JNIEnv*,jclass,jlong job){if(job)reinterpret_cast<FilmJob*>(job)->cancel=true;}
+extern "C" JNIEXPORT void JNICALL Java_com_alp_framelab_NativeEngine_filmDestroy(JNIEnv*,jclass,jlong job){delete reinterpret_cast<FilmJob*>(job);}
+extern "C" JNIEXPORT jstring JNICALL Java_com_alp_framelab_NativeEngine_filmModels(JNIEnv* env,jclass){
+    std::string s;
+#ifdef FILM_HAS_FILM_MODELS
+    for(int i=0;i<filmmodel::MODEL_COUNT;i++)s+=std::string(filmmodel::MODELS[i]->name)+"\t"+filmmodel::MODELS[i]->info+"\n";
+#endif
+    for(int i=0;i<srmodel::MODEL_COUNT;i++)s+=std::string(srmodel::MODELS[i]->name)+"\t"+srmodel::MODELS[i]->info+"\n";
+    return env->NewStringUTF(s.c_str());
+}
+extern "C" JNIEXPORT jstring JNICALL Java_com_alp_framelab_NativeEngine_filmTranscode(JNIEnv* env,jclass,jlong job,jint inFd,jint outFd,jdouble start,jdouble seconds,
+        jstring model,jboolean plain,jint bitrate,jstring cache,jobject listener){
+    struct Fds{int a,b;~Fds(){if(a>=0)close(a);if(b>=0)close(b);}} fds{inFd,outFd};
+    if(!job||inFd<0||outFd<0||!listener){env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid film job");return nullptr;}
+    film::Options o;o.start=start;o.seconds=seconds;o.plain=plain;o.bitrate=bitrate;o.cacheDir=jstr(env,cache);o.cancel=&reinterpret_cast<FilmJob*>(job)->cancel;
+    const std::string name=jstr(env,model);
+    if(!(o.model=film::findModel(name))){env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),("Unknown model "+name).c_str());return nullptr;}
+    jclass cls=env->GetObjectClass(listener);
+    const jmethodID progress=env->GetMethodID(cls,"progress","(JDDDD)V"),subtitle=env->GetMethodID(cls,"openSubtitle","(Ljava/lang/String;I)I");
+    if(!progress||!subtitle)return nullptr; // NoSuchMethodError is pending
+    o.progress=[&](const film::Progress& p){env->CallVoidMethod(listener,progress,jlong(p.frames),p.position,p.length,p.fps,p.npuMs);if(env->ExceptionCheck())env->ExceptionClear();};
+    o.openSubtitle=[&](const std::string& language,int number){
+        jstring l=env->NewStringUTF(language.c_str());const jint fd=env->CallIntMethod(listener,subtitle,l,jint(number));env->DeleteLocalRef(l);
+        if(env->ExceptionCheck()){env->ExceptionClear();return -1;}
+        return int(fd);
+    };
+    try{return env->NewStringUTF(film::transcode(inFd,outFd,o).c_str());}catch(const std::exception& e){fail(env,e);return nullptr;}
 }
